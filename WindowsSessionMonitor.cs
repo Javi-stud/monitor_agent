@@ -1,7 +1,15 @@
 
 using System.Runtime.InteropServices;
+using System.ComponentModel;
 
 namespace LabMonitorAgent;
+
+public sealed record WindowsSessionInfo(
+    int SessionId,
+    string? StationName,
+    string State,
+    string? Username
+);
 
 public class WindowsSessionMonitor
 {
@@ -36,7 +44,11 @@ private struct WTS_SESSION_INFO
 
 
     // Windows API: retrieves the computer's sessions
-    [DllImport("Wtsapi32.dll", SetLastError = true)]
+    [DllImport(
+    "Wtsapi32.dll",
+    SetLastError = true,
+    CharSet = CharSet.Unicode
+)]
     private static extern bool WTSEnumerateSessions(
         IntPtr hServer,
         int Reserved,
@@ -50,8 +62,10 @@ private struct WTS_SESSION_INFO
     private static extern void WTSFreeMemory(IntPtr pMemory);
 
 
-public void GetSessions()
+public List<WindowsSessionInfo> GetSessions()
 {
+    List<WindowsSessionInfo> sessions = [];
+
     IntPtr sessionInfo = IntPtr.Zero;
     int count = 0;
 
@@ -65,9 +79,7 @@ public void GetSessions()
 
     if (!success)
     {
-        throw new System.ComponentModel.Win32Exception(
-            Marshal.GetLastWin32Error()
-        );
+        throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
     try
@@ -80,22 +92,36 @@ public void GetSessions()
             WTS_SESSION_INFO session =
                 Marshal.PtrToStructure<WTS_SESSION_INFO>(current);
 
-            string? username = GetSessionUsername(session.SessionID);
+            string? username = null;
 
-Console.WriteLine(
-    $"Session ID: {session.SessionID}, " +
-    $"Station: {Marshal.PtrToStringUni(session.pWinStationName)}, " +
-    $"State: {session.State}, " +
-    $"Username: {username ?? "No user"}"
-);
+            try
+            {
+                username = GetSessionUsername(session.SessionID);
+            }
+            catch (Win32Exception)
+            {
+                // Keep the session even if username retrieval fails.
+            }
+
+            sessions.Add(new WindowsSessionInfo(
+                session.SessionID,
+                Marshal.PtrToStringUni(session.pWinStationName),
+                session.State.ToString(),
+                username
+            ));
 
             current = IntPtr.Add(current, dataSize);
         }
     }
     finally
-{
-    WTSFreeMemory(sessionInfo);
-}
+    {
+        if (sessionInfo != IntPtr.Zero)
+        {
+            WTSFreeMemory(sessionInfo);
+        }
+    }
+
+    return sessions;
 }
 
 // Windows API: retrieves a username from a Windows session
@@ -111,11 +137,46 @@ private static extern bool WTSQuerySessionInformation(
 
 private enum WTS_INFO_CLASS
 {
-    WTSUserName = 5
+    WTSUserName = 5,
+    WTSDomainName = 7
 }
 
 
 public string? GetSessionUsername(int sessionId)
+{
+    string? username = QuerySessionInformation(
+        sessionId,
+        WTS_INFO_CLASS.WTSUserName
+    );
+
+    if (string.IsNullOrWhiteSpace(username))
+        return null;
+
+    string? domain = null;
+
+    try
+    {
+        domain = QuerySessionInformation(
+            sessionId,
+            WTS_INFO_CLASS.WTSDomainName
+        );
+    }
+    catch (Win32Exception)
+    {
+        // If the domain cannot be retrieved,
+        // keep the username instead.
+    }
+
+    if (string.IsNullOrWhiteSpace(domain))
+        return username;
+
+    return $"{domain}\\{username}";
+}
+
+private string? QuerySessionInformation(
+    int sessionId,
+    WTS_INFO_CLASS infoClass
+)
 {
     IntPtr buffer = IntPtr.Zero;
     int bytesReturned = 0;
@@ -123,17 +184,13 @@ public string? GetSessionUsername(int sessionId)
     bool success = WTSQuerySessionInformation(
         IntPtr.Zero,
         sessionId,
-        WTS_INFO_CLASS.WTSUserName,
+        infoClass,
         out buffer,
         out bytesReturned
     );
 
     if (!success)
-    {
-        throw new System.ComponentModel.Win32Exception(
-            Marshal.GetLastWin32Error()
-        );
-    }
+        throw new Win32Exception(Marshal.GetLastWin32Error());
 
     try
     {
@@ -142,9 +199,7 @@ public string? GetSessionUsername(int sessionId)
     finally
     {
         if (buffer != IntPtr.Zero)
-        {
             WTSFreeMemory(buffer);
-        }
     }
 }
 

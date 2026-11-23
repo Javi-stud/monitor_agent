@@ -91,3 +91,8 @@ The system will use C# agents to collect computer activities, a Python backend t
 - Backend: Python
 - Monitoring Agents: C# (.NET)
 - Database: MySQL / SQLite
+
+
+#to check
+ dotnet run -- --test-sessions
+ icacls "C:\ProgramData\CLUMS\Agent" /remove "CTUG\jayvince.singco"

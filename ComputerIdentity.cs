@@ -11,7 +11,8 @@ public class ComputerIdentity
             Environment.GetFolderPath(
                 Environment.SpecialFolder.CommonApplicationData
             ),
-            "LabMonitorAgent"
+            "CLUMS",
+"Agent"
         );
 
         identityFilePath = Path.Combine(

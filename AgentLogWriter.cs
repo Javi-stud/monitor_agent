@@ -6,18 +6,21 @@ public class AgentLogWriter
     private readonly string logFilePath;
 
     public AgentLogWriter()
-    {
-        logDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LabMonitorAgent",
-            "Logs"
-        );
+{
+    logDirectory = Path.Combine(
+        Environment.GetFolderPath(
+            Environment.SpecialFolder.CommonApplicationData
+        ),
+        "CLUMS",
+        "Agent",
+        "Logs"
+    );
 
-        logFilePath = Path.Combine(
-            logDirectory,
-            "agent-log.txt"
-        );
-    }
+    logFilePath = Path.Combine(
+        logDirectory,
+        "agent-log.txt"
+    );
+}
 
     public async Task LogEventAsync(string eventName)
     {

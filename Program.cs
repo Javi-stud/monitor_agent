@@ -4,6 +4,15 @@ using LabMonitorAgent;
 
 var builder = Host.CreateApplicationBuilder(args);
 
+if (WindowsServiceHelpers.IsWindowsService())
+{
+    builder.Configuration.AddJsonFile(
+        @"C:\ProgramData\CLUMS\Agent\appsettings.json",
+        optional: false,
+        reloadOnChange: false
+    );
+}
+
 builder.Services.AddWindowsService(options =>
 {
     options.ServiceName = "CLUMS Lab Monitor Agent";
@@ -38,6 +47,14 @@ builder.Services.AddSingleton<AgentEventSender>();
 builder.Services.AddSingleton<ComputerInfo>();
 builder.Services.AddSingleton<AgentLogWriter>();
 builder.Services.AddSingleton<BackendMonitor>();
+
+// NEW: Register the session processor
+builder.Services.AddSingleton<SessionChangeProcessor>();
+
+// NEW: Run the same processor as a background service
+builder.Services.AddHostedService<SessionChangeProcessor>(
+    provider => provider.GetRequiredService<SessionChangeProcessor>()
+);
 
 builder.Services.AddHostedService<Worker>();
 

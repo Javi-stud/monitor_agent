@@ -50,17 +50,17 @@ public class Worker(
 
         string? activeUsername = computerInfo.GetActiveUsername();
 
-if (string.IsNullOrWhiteSpace(activeUsername))
-{
-    logger.LogInformation("No active Windows user detected.");
-}
-else
-{
-    logger.LogInformation(
-        "Active Windows user: {username}",
-        activeUsername
-    );
-}
+        if (string.IsNullOrWhiteSpace(activeUsername))
+        {
+            logger.LogInformation("No active Windows user detected.");
+        }
+        else
+        {
+            logger.LogInformation(
+                "Active Windows user: {username}",
+                activeUsername
+            );
+        }
 
         try
         {
@@ -88,54 +88,36 @@ else
                 logger.LogInformation("Backend is available!");
 
                 // STEP 2: Register computer
-                AgentConfig? config;
+                AgentConfig config;
 
-                // STEP 1: Send heartbeat
-try
-{
-    using HttpResponseMessage response = await client.PostAsJsonAsync(
-        "api/agent/heartbeat",
-        heartbeat,
-        AgentJson.Options,
-        stoppingToken
-    );
+                try
+                {
+                    using HttpResponseMessage response = await client.PostAsJsonAsync(
+                        "api/agent/register",
+                        computer,
+                        AgentJson.Options,
+                        stoppingToken
+                    );
 
-    response.EnsureSuccessStatusCode();
+                    response.EnsureSuccessStatusCode();
 
-    logger.LogInformation("Heartbeat sent successfully.");
-}
-catch (OperationCanceledException)
-    when (stoppingToken.IsCancellationRequested)
-{
-    break;
-}
-catch (Exception ex)
-{
-    logger.LogError(ex, "Heartbeat failed. Reconnecting...");
-    connectionLost = true;
-    break;
-}
+                    AgentConfig? registration =
+                        await response.Content.ReadFromJsonAsync<AgentConfig>(
+                            AgentJson.Options,
+                            stoppingToken
+                        );
 
-// STEP 2: Send pending events
-try
-{
-    bool eventsSent = await eventSender.SendPendingEventsAsync(
-        Guid.Parse(computer.ComputerUuid),
-        stoppingToken
-    );
+                    if (registration == null)
+                    {
+                        throw new InvalidOperationException(
+                            "The server returned an empty registration response."
+                        );
+                    }
 
-    if (!eventsSent)
-    {
-        logger.LogWarning(
-            "Some events remain queued for the next retry."
-        );
-    }
-}
-catch (OperationCanceledException)
-    when (stoppingToken.IsCancellationRequested)
-{
-    break;
-}
+                    config = registration;
+
+                    logger.LogInformation("Computer registered successfully.");
+                }
                 catch (OperationCanceledException)
                     when (stoppingToken.IsCancellationRequested)
                 {
@@ -169,30 +151,19 @@ catch (OperationCanceledException)
                         AgentVersion = computer.AgentVersion
                     };
 
+                    // STEP 3A: Send heartbeat
                     try
                     {
                         using HttpResponseMessage response = await client.PostAsJsonAsync(
                             "api/agent/heartbeat",
                             heartbeat,
-                            new JsonSerializerOptions
-                            {
-                                PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
-                            },
+                            AgentJson.Options,
                             stoppingToken
                         );
 
                         response.EnsureSuccessStatusCode();
 
                         logger.LogInformation("Heartbeat sent successfully.");
-                        bool eventsSent = await eventSender.SendPendingEventsAsync(
-    Guid.Parse(computer.ComputerUuid),
-    stoppingToken
-);
-
-if (!eventsSent)
-{
-    logger.LogWarning("Some events remain queued for retry.");
-}
                     }
                     catch (OperationCanceledException)
                         when (stoppingToken.IsCancellationRequested)
@@ -204,6 +175,34 @@ if (!eventsSent)
                         logger.LogError(ex, "Heartbeat failed. Reconnecting...");
                         connectionLost = true;
                         break;
+                    }
+
+                    // STEP 3B: Send pending events
+                    try
+                    {
+                        bool eventsSent = await eventSender.SendPendingEventsAsync(
+                            Guid.Parse(computer.ComputerUuid),
+                            stoppingToken
+                        );
+
+                        if (!eventsSent)
+                        {
+                            logger.LogWarning(
+                                "Some events remain queued for the next retry."
+                            );
+                        }
+                    }
+                    catch (OperationCanceledException)
+                        when (stoppingToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(
+                            ex,
+                            "Event delivery failed. Events will be retried."
+                        );
                     }
                 }
 
