@@ -23,13 +23,41 @@ public class Worker(
         HttpClient client = httpClientFactory.CreateClient("CLUMS");
 
         ComputerDetails computer = new ComputerDetails
-        {
-            ComputerUuid = computerIdentity.GetOrCreateUuid(),
-            ComputerName = computerInfo.GetComputerName(),
-            IpAddress = networkInfo.GetEthernetIPAddress(),
-            MacAddress = networkInfo.GetEthernetMacAddress(),
-            AgentVersion = typeof(Worker).Assembly.GetName().Version?.ToString() ?? "1.0.0"
-        };
+{
+    ComputerUuid = computerIdentity.GetOrCreateUuid(),
+    ComputerName = computerInfo.GetComputerName(),
+    IpAddress = "",
+    MacAddress = "",
+    AgentVersion = typeof(Worker).Assembly.GetName().Version?.ToString() ?? "1.0.0"
+};
+
+// Wait for the network adapter to become available.
+for (int attempt = 1; attempt <= 10; attempt++)
+{
+    computer.IpAddress = networkInfo.GetEthernetIPAddress();
+    computer.MacAddress = networkInfo.GetEthernetMacAddress();
+
+    if (computer.IpAddress != "No active Ethernet IPv4 address found")
+    {
+        string message =
+            $"NETWORK_DETECTED Attempt={attempt} IP={computer.IpAddress} MAC={computer.MacAddress}";
+
+        logger.LogInformation("{message}", message);
+        await logWriter.LogMessageAsync(message);
+
+        break;
+    }
+
+    string warning = $"NETWORK_NOT_READY Attempt={attempt}/10";
+
+    logger.LogWarning("{warning}", warning);
+    await logWriter.LogMessageAsync(warning);
+
+    if (attempt < 10)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken);
+    }
+}
 
         string json = JsonSerializer.Serialize(
             computer,

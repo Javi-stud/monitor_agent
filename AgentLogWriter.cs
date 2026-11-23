@@ -34,4 +34,17 @@ public class AgentLogWriter
 
         await File.AppendAllTextAsync(logFilePath, logEntry);
     }
+
+    public async Task LogMessageAsync(string message)
+{
+    Directory.CreateDirectory(logDirectory);
+
+    string timestamp = DateTimeOffset.Now.ToString(
+        "yyyy-MM-dd HH:mm:ss zzz"
+    );
+
+    string logEntry = $"[{timestamp}] {message}{Environment.NewLine}";
+
+    await File.AppendAllTextAsync(logFilePath, logEntry);
+}
 }
