@@ -202,7 +202,17 @@ private string? QuerySessionInformation(
             WTSFreeMemory(buffer);
     }
 }
+public int? GetActiveSessionId()
+{
+    uint sessionId = WTSGetActiveConsoleSessionId();
 
+    if (sessionId == 0xFFFFFFFF)
+    {
+        return null;
+    }
+
+    return (int)sessionId;
+}
 
 // Retrieves a username from a Windows session
 

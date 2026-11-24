@@ -1,0 +1,252 @@
+using System.Diagnostics;
+
+namespace LabMonitorAgent;
+
+public class ApplicationMonitor : BackgroundService
+{
+
+    protected override async Task ExecuteAsync(
+    CancellationToken stoppingToken
+)
+{
+    logger.LogInformation("Application Monitor started.");
+
+    while (!stoppingToken.IsCancellationRequested)
+    {
+        try
+        {
+            Scan();
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Application scan failed.");
+        }
+
+        await Task.Delay(
+            TimeSpan.FromSeconds(3),
+            stoppingToken
+        );
+    }
+}
+
+    private readonly WindowsSessionMonitor sessionMonitor;
+private readonly WindowsProcessEnumerator processEnumerator;
+private readonly AgentEventQueue eventQueue;
+private readonly ILogger<ApplicationMonitor> logger;
+private readonly SessionStateTracker sessionStateTracker;
+
+    private readonly Dictionary<string, HashSet<int>> trackedApplications =
+    new(StringComparer.OrdinalIgnoreCase);
+    private bool hasBaseline = false;
+
+    private int currentSessionId = -1;
+    private string? currentUsername;
+
+    public ApplicationMonitor(
+    WindowsSessionMonitor sessionMonitor,
+    WindowsProcessEnumerator processEnumerator,
+    AgentEventQueue eventQueue,
+    ILogger<ApplicationMonitor> logger,
+    SessionStateTracker sessionStateTracker
+)
+{
+    this.sessionMonitor = sessionMonitor;
+    this.processEnumerator = processEnumerator;
+    this.eventQueue = eventQueue;
+    this.logger = logger;
+    this.sessionStateTracker = sessionStateTracker;
+}
+
+    public void Scan()
+    {
+       // Wait until SessionChangeProcessor confirms a student login.
+if (!sessionStateTracker.TryGetActiveSession(
+    out int sessionId,
+    out string? trackedUsername
+))
+{
+    // Clear local tracking without generating stop events.
+    // The logout event handles closing the backend session.
+    trackedApplications.Clear();
+    hasBaseline = false;
+    currentSessionId = -1;
+    currentUsername = null;
+
+    return;
+}
+
+// Confirm that the tracked session is the active physical-console session.
+int? activeSessionId = sessionMonitor.GetActiveSessionId();
+
+if (activeSessionId == null || activeSessionId.Value != sessionId)
+{
+    trackedApplications.Clear();
+    hasBaseline = false;
+    currentSessionId = -1;
+    currentUsername = null;
+
+    return;
+}
+
+List<WindowsSessionInfo> sessions = sessionMonitor.GetSessions();
+
+WindowsSessionInfo? activeSession = sessions.FirstOrDefault(
+    session =>
+        session.SessionId == sessionId &&
+        session.State == "Active"
+);
+
+if (activeSession == null ||
+    !string.Equals(
+        activeSession.Username,
+        trackedUsername,
+        StringComparison.OrdinalIgnoreCase
+    ))
+{
+    trackedApplications.Clear();
+    hasBaseline = false;
+    currentSessionId = -1;
+    currentUsername = null;
+
+    return;
+}
+
+string username = trackedUsername!;
+
+        // Reset tracking when a different student session becomes active.
+        if (currentSessionId != sessionId ||
+    currentUsername != username)
+{
+    trackedApplications.Clear();
+    hasBaseline = false;
+
+    currentSessionId = sessionId;
+    currentUsername = username;
+}
+
+        Dictionary<string, HashSet<int>> currentApplications =
+    new(StringComparer.OrdinalIgnoreCase);
+
+List<WindowsProcessInfo> processes;
+
+try
+{
+    processes = processEnumerator.GetProcesses();
+}
+catch (Exception ex)
+{
+    logger.LogError(ex, "Unable to enumerate Windows processes.");
+    return;
+}
+
+foreach (WindowsProcessInfo process in processes)
+{
+    if (process.SessionId != sessionId)
+        continue;
+
+    string appName = process.ProcessName;
+
+    if (IsExcludedProcess(appName))
+        continue;
+
+    if (!currentApplications.ContainsKey(appName))
+    {
+        currentApplications[appName] = new HashSet<int>();
+    }
+
+    currentApplications[appName].Add(process.ProcessId);
+}
+
+// First successful scan: establish the baseline.
+if (!hasBaseline)
+{
+    foreach (var app in currentApplications)
+    {
+        trackedApplications[app.Key] = app.Value;
+    }
+
+    hasBaseline = true;
+
+    logger.LogInformation(
+        "Initial application baseline established for {username}.",
+        username
+    );
+
+    return;
+}
+        // Detect newly running applications.
+        foreach (var app in currentApplications)
+        {
+            if (!trackedApplications.ContainsKey(app.Key))
+            {
+                eventQueue.Enqueue(new AgentEvent
+                {
+                    Type = "APP_STARTED",
+                    OccurredAt = DateTime.UtcNow,
+                    ComputerUsername = username,
+                    AppName = app.Key
+                });
+
+                logger.LogInformation(
+                    "Application started: {appName}",
+                    app.Key
+                );
+            }
+        }
+
+        // Detect applications that have completely stopped.
+        foreach (var app in trackedApplications)
+        {
+            if (!currentApplications.ContainsKey(app.Key))
+            {
+                eventQueue.Enqueue(new AgentEvent
+                {
+                    Type = "APP_STOPPED",
+                    OccurredAt = DateTime.UtcNow,
+                    ComputerUsername = username,
+                    AppName = app.Key
+                });
+
+                logger.LogInformation(
+                    "Application stopped: {appName}",
+                    app.Key
+                );
+            }
+        }
+
+        trackedApplications.Clear();
+
+        foreach (var app in currentApplications)
+        {
+            trackedApplications[app.Key] = app.Value;
+        }
+    }
+
+    private static bool IsExcludedProcess(string processName)
+    {
+        string[] excluded =
+        [
+            "System",
+            "Idle",
+            "Registry",
+            "smss",
+            "csrss",
+            "wininit",
+            "services",
+            "lsass",
+            "winlogon",
+            "svchost",
+            "taskhostw",
+            "dwm",
+            "fontdrvhost",
+            "conhost",
+            "RuntimeBroker",
+            "WidgetService"
+        ];
+
+        return excluded.Contains(
+            processName,
+            StringComparer.OrdinalIgnoreCase
+        );
+    }
+}

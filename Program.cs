@@ -42,11 +42,15 @@ builder.Services.AddHttpClient("CLUMS", client =>
 builder.Services.AddSingleton<ComputerIdentity>();
 builder.Services.AddSingleton<NetworkInfo>();
 builder.Services.AddSingleton<WindowsSessionMonitor>();
+builder.Services.AddSingleton<SessionStateTracker>();
+builder.Services.AddSingleton<WindowsProcessEnumerator>();
 builder.Services.AddSingleton<AgentEventQueue>();
+builder.Services.AddSingleton<ShutdownEventDetector>();
 builder.Services.AddSingleton<AgentEventSender>();
 builder.Services.AddSingleton<ComputerInfo>();
 builder.Services.AddSingleton<AgentLogWriter>();
 builder.Services.AddSingleton<BackendMonitor>();
+builder.Services.AddHostedService<ApplicationMonitor>();
 
 // NEW: Register the session processor
 builder.Services.AddSingleton<SessionChangeProcessor>();

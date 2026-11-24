@@ -10,6 +10,7 @@ public class SessionChangeProcessor : BackgroundService
     private readonly WindowsSessionMonitor sessionMonitor;
     private readonly AgentEventQueue eventQueue;
     private readonly ILogger<SessionChangeProcessor> logger;
+    private readonly SessionStateTracker sessionStateTracker;
 
     private readonly Channel<SessionChangeDescription> changes =
         Channel.CreateUnbounded<SessionChangeDescription>(
@@ -23,14 +24,16 @@ public class SessionChangeProcessor : BackgroundService
     private readonly Dictionary<int, string> sessionUsers = new();
 
     public SessionChangeProcessor(
-        WindowsSessionMonitor sessionMonitor,
-        AgentEventQueue eventQueue,
-        ILogger<SessionChangeProcessor> logger
-    )
+    WindowsSessionMonitor sessionMonitor,
+    AgentEventQueue eventQueue,
+    ILogger<SessionChangeProcessor> logger,
+    SessionStateTracker sessionStateTracker
+)
     {
         this.sessionMonitor = sessionMonitor;
         this.eventQueue = eventQueue;
         this.logger = logger;
+        this.sessionStateTracker = sessionStateTracker;
 
         try
         {
@@ -65,10 +68,13 @@ public class SessionChangeProcessor : BackgroundService
     }
 
     protected override async Task ExecuteAsync(
-        CancellationToken stoppingToken
-    )
-    {
-        await foreach (
+    CancellationToken stoppingToken
+)
+{
+    // Detect a student who was already logged in when the agent started.
+    InitializeActiveSession();
+
+    await foreach (
             SessionChangeDescription change in
             changes.Reader.ReadAllAsync()
         )
@@ -91,7 +97,67 @@ public class SessionChangeProcessor : BackgroundService
             }
         }
     }
+private void InitializeActiveSession()
+{
+    try
+    {
+        int? sessionId = sessionMonitor.GetActiveSessionId();
 
+        if (sessionId == null)
+        {
+            logger.LogInformation(
+                "No active console session found during startup."
+            );
+
+            return;
+        }
+
+        WindowsSessionInfo? activeSession =
+            sessionMonitor.GetSessions().FirstOrDefault(
+                session =>
+                    session.SessionId == sessionId.Value &&
+                    session.State == "Active"
+            );
+
+        if (activeSession == null ||
+            string.IsNullOrWhiteSpace(activeSession.Username))
+        {
+            logger.LogInformation(
+                "No active student session could be identified."
+            );
+
+            return;
+        }
+
+        string username = activeSession.Username;
+
+        eventQueue.Enqueue(new AgentEvent
+        {
+            Type = "STUDENT_LOGIN",
+            OccurredAt = DateTime.UtcNow,
+            ComputerUsername = username
+        });
+
+        sessionUsers[sessionId.Value] = username;
+
+        sessionStateTracker.SetActiveSession(
+            sessionId.Value,
+            username
+        );
+
+        logger.LogInformation(
+            "Initialized existing session for {username}.",
+            username
+        );
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(
+            ex,
+            "Failed to initialize the active session during startup."
+        );
+    }
+}
     private async Task ProcessChangeAsync(
         SessionChangeDescription change,
         CancellationToken cancellationToken
@@ -116,14 +182,35 @@ public class SessionChangeProcessor : BackgroundService
                 return;
             }
 
-            sessionUsers[sessionId] = username;
+            if (sessionStateTracker.TryGetActiveSession(
+    out int activeSessionId,
+    out string? activeUsername
+) &&
+    activeSessionId == sessionId &&
+    string.Equals(
+        activeUsername,
+        username,
+        StringComparison.OrdinalIgnoreCase
+    ))
+{
+    logger.LogInformation(
+        "Duplicate login notification ignored for {username}.",
+        username
+    );
 
-            eventQueue.Enqueue(new AgentEvent
-            {
-                Type = "STUDENT_LOGIN",
-                OccurredAt = DateTime.UtcNow,
-                ComputerUsername = username
-            });
+    return;
+}
+
+sessionUsers[sessionId] = username;
+
+eventQueue.Enqueue(new AgentEvent
+{
+    Type = "STUDENT_LOGIN",
+    OccurredAt = DateTime.UtcNow,
+    ComputerUsername = username
+});
+
+sessionStateTracker.SetActiveSession(sessionId, username);
 
             logger.LogInformation(
                 "Login event queued for {username}.",
@@ -148,6 +235,7 @@ public class SessionChangeProcessor : BackgroundService
                 });
 
                 sessionUsers.Remove(sessionId);
+                sessionStateTracker.ClearActiveSession(sessionId);
 
                 logger.LogInformation(
                     "Logout event queued for {username}.",
