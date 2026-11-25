@@ -3,6 +3,14 @@ using Microsoft.Extensions.Hosting.WindowsServices;
 using LabMonitorAgent;
 
 var builder = Host.CreateApplicationBuilder(args);
+builder.Logging.AddEventLog();
+builder.Logging.SetMinimumLevel(LogLevel.Debug);
+
+builder.Services.Configure<HostOptions>(options =>
+{
+    options.BackgroundServiceExceptionBehavior =
+        BackgroundServiceExceptionBehavior.StopHost;
+});
 
 if (WindowsServiceHelpers.IsWindowsService())
 {
@@ -17,13 +25,15 @@ builder.Services.AddWindowsService(options =>
 {
     options.ServiceName = "CLUMS Lab Monitor Agent";
 });
+
+/*
 if (WindowsServiceHelpers.IsWindowsService())
 {
     builder.Services.Replace(
         ServiceDescriptor.Singleton<IHostLifetime, ClumsWindowsServiceLifetime>()
     );
 }
-
+*/
 var backendUrl = builder.Configuration["Backend:BaseUrl"];
 var agentApiKey = builder.Configuration["Backend:AgentApiKey"];
 
