@@ -1,3 +1,4 @@
+
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Options;
 using System.ServiceProcess;
@@ -7,10 +8,8 @@ namespace LabMonitorAgent;
 public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
 {
     private readonly SessionChangeProcessor sessionChangeProcessor;
-    private readonly AgentEventQueue eventQueue;
-    private readonly ShutdownEventDetector shutdownEventDetector;
-    private readonly ILogger<ClumsWindowsServiceLifetime> logger;
     private readonly AgentLogWriter agentLogWriter;
+    private readonly ILogger<ClumsWindowsServiceLifetime> logger;
 
     public ClumsWindowsServiceLifetime(
         IHostEnvironment environment,
@@ -19,8 +18,6 @@ public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
         IOptions<HostOptions> optionsAccessor,
         IOptions<WindowsServiceLifetimeOptions> windowsServiceOptionsAccessor,
         SessionChangeProcessor sessionChangeProcessor,
-        AgentEventQueue eventQueue,
-        ShutdownEventDetector shutdownEventDetector,
         AgentLogWriter agentLogWriter
     ) : base(
         environment,
@@ -31,8 +28,6 @@ public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
     )
     {
         this.sessionChangeProcessor = sessionChangeProcessor;
-        this.eventQueue = eventQueue;
-        this.shutdownEventDetector = shutdownEventDetector;
         this.agentLogWriter = agentLogWriter;
 
         logger = loggerFactory.CreateLogger<ClumsWindowsServiceLifetime>();
@@ -62,31 +57,24 @@ public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
         agentLogWriter.LogMessageAsync(
             $"WINDOWS_SESSION_CALLBACK_QUEUED={queued}"
         ).GetAwaiter().GetResult();
+
+        if (!queued)
+        {
+            logger.LogWarning(
+                "Windows session notification could not be queued."
+            );
+        }
     }
 
     protected override void OnShutdown()
     {
-        try
-        {
-            string? eventType =
-                shutdownEventDetector.DetectShutdownType(DateTime.Now);
+        agentLogWriter.LogMessageAsync(
+            "WINDOWS_SERVICE_SHUTDOWN_CALLBACK_ENTERED"
+        ).GetAwaiter().GetResult();
 
-            if (eventType != null)
-            {
-                eventQueue.Enqueue(new AgentEvent
-                {
-                    Type = eventType,
-                    OccurredAt = DateTime.UtcNow
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(
-                ex,
-                "Failed to save the Windows shutdown event."
-            );
-        }
+        logger.LogInformation(
+            "Windows service shutdown callback received. Shutdown events are handled by ShutdownEventWatcher."
+        );
 
         base.OnShutdown();
     }

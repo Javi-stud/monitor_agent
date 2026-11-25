@@ -64,6 +64,7 @@ builder.Services.AddSingleton<ComputerInfo>();
 builder.Services.AddSingleton<AgentLogWriter>();
 builder.Services.AddSingleton<BackendMonitor>();
 builder.Services.AddHostedService<ApplicationMonitor>();
+builder.Services.AddHostedService<ShutdownEventWatcher>();
 
 // NEW: Register the session processor
 builder.Services.AddSingleton<SessionChangeProcessor>();

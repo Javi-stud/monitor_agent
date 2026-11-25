@@ -333,30 +333,51 @@ if (!hasBaseline)
     }
 
     private static bool IsExcludedProcess(string processName)
-    {
-        string[] excluded =
-        [
-            "System",
-            "Idle",
-            "Registry",
-            "smss",
-            "csrss",
-            "wininit",
-            "services",
-            "lsass",
-            "winlogon",
-            "svchost",
-            "taskhostw",
-            "dwm",
-            "fontdrvhost",
-            "conhost",
-            "RuntimeBroker",
-            "WidgetService"
-        ];
+{
+    string[] excluded =
+    [
+        // Core Windows processes
+        "System",
+        "Idle",
+        "Registry",
+        "smss",
+        "csrss",
+        "wininit",
+        "services",
+        "lsass",
+        "winlogon",
+        "svchost",
+        "taskhostw",
+        "dwm",
+        "fontdrvhost",
+        "conhost",
+        "RuntimeBroker",
+        "WidgetService",
 
-        return excluded.Contains(
-            processName,
-            StringComparer.OrdinalIgnoreCase
-        );
-    }
+        // Windows background components
+        "ShellExperienceHost",
+        "backgroundTaskHost",
+        "MicrosoftStartFeedProvider",
+        "SecurityHealthSystray",
+        "smartscreen",
+        "RtkAudUService64",
+        "mobsync",
+
+        // Background helpers and synchronization
+        "OneDrive",
+        "FileCoAuth",
+        "identity_helper",
+        "msedgewebview2",
+        "updater",
+
+        // SolidWorks background components
+        "sldBgDwld",
+        "sldworks_fs"
+    ];
+
+    return excluded.Contains(
+        processName,
+        StringComparer.OrdinalIgnoreCase
+    );
+}
 }
