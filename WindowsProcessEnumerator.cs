@@ -8,7 +8,7 @@ public sealed record WindowsProcessInfo(
     string ProcessName
 );
 
-public sealed class WindowsProcessEnumerator
+public sealed class WindowsProcessEnumerator : IWindowsProcessEnumerator
 {
     private const uint TH32CS_SNAPPROCESS = 0x00000002;
     private static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
@@ -114,10 +114,10 @@ if (!sessionFound)
 {
     int error = Marshal.GetLastWin32Error();
 
-    // Error 87: invalid parameter.
-    // The process may have exited after the snapshot,
-    // or this may be the System Idle process.
-    if (error != 87)
+    // Error 5: Access denied (protected process).
+    // Error 87: Invalid parameter (process may have exited).
+    // Skip these processes and continue enumeration.
+    if (error != 5 && error != 87)
     {
         throw new System.ComponentModel.Win32Exception(error);
     }

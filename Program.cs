@@ -44,6 +44,9 @@ builder.Services.AddSingleton<NetworkInfo>();
 builder.Services.AddSingleton<WindowsSessionMonitor>();
 builder.Services.AddSingleton<SessionStateTracker>();
 builder.Services.AddSingleton<WindowsProcessEnumerator>();
+builder.Services.AddSingleton<IWindowsProcessEnumerator>(
+    provider => provider.GetRequiredService<WindowsProcessEnumerator>()
+);
 builder.Services.AddSingleton<AgentEventQueue>();
 builder.Services.AddSingleton<ShutdownEventDetector>();
 builder.Services.AddSingleton<AgentEventSender>();
@@ -62,6 +65,49 @@ builder.Services.AddHostedService<SessionChangeProcessor>(
 
 builder.Services.AddHostedService<Worker>();
 
+
 var host = builder.Build();
 
-host.Run();
+var agentLogWriter = host.Services.GetRequiredService<AgentLogWriter>();
+var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+
+lifetime.ApplicationStarted.Register(() =>
+{
+    agentLogWriter.LogMessageAsync(
+        "HOST_APPLICATION_STARTED"
+    ).GetAwaiter().GetResult();
+});
+
+lifetime.ApplicationStopping.Register(() =>
+{
+    agentLogWriter.LogMessageAsync(
+        "HOST_APPLICATION_STOPPING"
+    ).GetAwaiter().GetResult();
+});
+
+lifetime.ApplicationStopped.Register(() =>
+{
+    agentLogWriter.LogMessageAsync(
+        "HOST_APPLICATION_STOPPED"
+    ).GetAwaiter().GetResult();
+});
+
+try
+{
+    host.Run();
+}
+catch (Exception ex)
+{
+    try
+    {
+        agentLogWriter.LogMessageAsync(
+            $"HOST_RUN_EXCEPTION={ex}"
+        ).GetAwaiter().GetResult();
+    }
+    catch
+    {
+        // Preserve the original exception.
+    }
+
+    throw;
+}

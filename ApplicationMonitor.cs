@@ -10,6 +10,9 @@ public class ApplicationMonitor : BackgroundService
 )
 {
     logger.LogInformation("Application Monitor started.");
+    await agentLogWriter.LogMessageAsync(
+    "APPLICATION_MONITOR_STARTED"
+);
 
     while (!stoppingToken.IsCancellationRequested)
     {
@@ -30,24 +33,29 @@ public class ApplicationMonitor : BackgroundService
 }
 
     private readonly WindowsSessionMonitor sessionMonitor;
-private readonly WindowsProcessEnumerator processEnumerator;
+private readonly IWindowsProcessEnumerator processEnumerator;
 private readonly AgentEventQueue eventQueue;
 private readonly ILogger<ApplicationMonitor> logger;
 private readonly SessionStateTracker sessionStateTracker;
+private readonly AgentLogWriter agentLogWriter;
 
-    private readonly Dictionary<string, HashSet<int>> trackedApplications =
+private readonly Dictionary<string, HashSet<int>> trackedApplications =
     new(StringComparer.OrdinalIgnoreCase);
-    private bool hasBaseline = false;
 
-    private int currentSessionId = -1;
-    private string? currentUsername;
+private bool hasBaseline = false;
+private bool hasLoggedNoActiveSession = false;
+private bool hasLoggedSessionMismatch = false;
+
+private int currentSessionId = -1;
+private string? currentUsername;
 
     public ApplicationMonitor(
     WindowsSessionMonitor sessionMonitor,
-    WindowsProcessEnumerator processEnumerator,
+    IWindowsProcessEnumerator processEnumerator,
     AgentEventQueue eventQueue,
     ILogger<ApplicationMonitor> logger,
-    SessionStateTracker sessionStateTracker
+SessionStateTracker sessionStateTracker,
+AgentLogWriter agentLogWriter
 )
 {
     this.sessionMonitor = sessionMonitor;
@@ -55,6 +63,7 @@ private readonly SessionStateTracker sessionStateTracker;
     this.eventQueue = eventQueue;
     this.logger = logger;
     this.sessionStateTracker = sessionStateTracker;
+    this.agentLogWriter = agentLogWriter;
 }
 
     public void Scan()
@@ -65,6 +74,15 @@ if (!sessionStateTracker.TryGetActiveSession(
     out string? trackedUsername
 ))
 {
+    if (!hasLoggedNoActiveSession)
+    {
+        agentLogWriter.LogMessageAsync(
+            "APPLICATION_MONITOR_NO_ACTIVE_SESSION"
+        ).GetAwaiter().GetResult();
+
+        hasLoggedNoActiveSession = true;
+    }
+
     // Clear local tracking without generating stop events.
     // The logout event handles closing the backend session.
     trackedApplications.Clear();
@@ -75,11 +93,22 @@ if (!sessionStateTracker.TryGetActiveSession(
     return;
 }
 
+hasLoggedNoActiveSession = false;
+
 // Confirm that the tracked session is the active physical-console session.
 int? activeSessionId = sessionMonitor.GetActiveSessionId();
 
 if (activeSessionId == null || activeSessionId.Value != sessionId)
 {
+    if (!hasLoggedSessionMismatch)
+    {
+        agentLogWriter.LogMessageAsync(
+            $"APPLICATION_MONITOR_SESSION_MISMATCH_Tracked={sessionId}_Active={activeSessionId}"
+        ).GetAwaiter().GetResult();
+
+        hasLoggedSessionMismatch = true;
+    }
+
     trackedApplications.Clear();
     hasBaseline = false;
     currentSessionId = -1;
@@ -87,6 +116,8 @@ if (activeSessionId == null || activeSessionId.Value != sessionId)
 
     return;
 }
+
+hasLoggedSessionMismatch = false;
 
 List<WindowsSessionInfo> sessions = sessionMonitor.GetSessions();
 

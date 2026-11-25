@@ -9,7 +9,13 @@ public class AgentEventQueue
 
     private readonly string filePath;
 
-    public AgentEventQueue()
+    public AgentEventQueue(string? testFilePath = null)
+{
+    if (!string.IsNullOrWhiteSpace(testFilePath))
+    {
+        filePath = testFilePath;
+    }
+    else
     {
         string directory = Path.Combine(
             Environment.GetFolderPath(
@@ -25,9 +31,17 @@ public class AgentEventQueue
             directory,
             "pending-events.json"
         );
-
-        LoadEvents();
     }
+
+    string? parentDirectory = Path.GetDirectoryName(filePath);
+
+    if (!string.IsNullOrWhiteSpace(parentDirectory))
+    {
+        Directory.CreateDirectory(parentDirectory);
+    }
+
+    LoadEvents();
+}
 
     public void Enqueue(AgentEvent agentEvent)
     {

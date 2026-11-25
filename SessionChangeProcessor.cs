@@ -11,6 +11,7 @@ public class SessionChangeProcessor : BackgroundService
     private readonly AgentEventQueue eventQueue;
     private readonly ILogger<SessionChangeProcessor> logger;
     private readonly SessionStateTracker sessionStateTracker;
+    private readonly AgentLogWriter agentLogWriter;
 
     private readonly Channel<SessionChangeDescription> changes =
         Channel.CreateUnbounded<SessionChangeDescription>(
@@ -27,13 +28,15 @@ public class SessionChangeProcessor : BackgroundService
     WindowsSessionMonitor sessionMonitor,
     AgentEventQueue eventQueue,
     ILogger<SessionChangeProcessor> logger,
-    SessionStateTracker sessionStateTracker
+    SessionStateTracker sessionStateTracker,
+AgentLogWriter agentLogWriter
 )
     {
         this.sessionMonitor = sessionMonitor;
         this.eventQueue = eventQueue;
         this.logger = logger;
         this.sessionStateTracker = sessionStateTracker;
+        this.agentLogWriter = agentLogWriter;
 
         try
         {
@@ -72,7 +75,7 @@ public class SessionChangeProcessor : BackgroundService
 )
 {
     // Detect a student who was already logged in when the agent started.
-    InitializeActiveSession();
+    await InitializeActiveSessionAsync();
 
     await foreach (
             SessionChangeDescription change in
@@ -97,11 +100,14 @@ public class SessionChangeProcessor : BackgroundService
             }
         }
     }
-private void InitializeActiveSession()
+private async Task InitializeActiveSessionAsync()
 {
     try
     {
         int? sessionId = sessionMonitor.GetActiveSessionId();
+        await agentLogWriter.LogMessageAsync(
+    $"SESSION_INIT_ACTIVE_ID={sessionId}"
+);
 
         if (sessionId == null)
         {
@@ -118,6 +124,9 @@ private void InitializeActiveSession()
                     session.SessionId == sessionId.Value &&
                     session.State == "Active"
             );
+            await agentLogWriter.LogMessageAsync(
+    $"SESSION_INIT_RESULT_Found={activeSession != null}_Username={activeSession?.Username}_State={activeSession?.State}"
+);
 
         if (activeSession == null ||
             string.IsNullOrWhiteSpace(activeSession.Username))

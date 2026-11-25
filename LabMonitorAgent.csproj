@@ -16,4 +16,8 @@
   <Content Update="appsettings.Development.json"
          CopyToPublishDirectory="Never" />
 </ItemGroup>
+
+<ItemGroup>
+  <Compile Remove="CLUMS-AGENT-TEST/**/*.cs" />
+</ItemGroup>
 </Project>
