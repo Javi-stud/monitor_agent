@@ -66,9 +66,15 @@ AgentLogWriter agentLogWriter
     }
 
     public bool QueueChange(SessionChangeDescription change)
-    {
-        return changes.Writer.TryWrite(change);
-    }
+{
+    bool queued = changes.Writer.TryWrite(change);
+
+    agentLogWriter.LogMessageAsync(
+        $"SESSION_CHANGE_RECEIVED_Reason={change.Reason}_Session={change.SessionId}_Queued={queued}"
+    ).GetAwaiter().GetResult();
+
+    return queued;
+}
 
     protected override async Task ExecuteAsync(
     CancellationToken stoppingToken

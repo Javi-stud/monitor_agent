@@ -45,6 +45,11 @@ private readonly Dictionary<string, HashSet<int>> trackedApplications =
 private bool hasBaseline = false;
 private bool hasLoggedNoActiveSession = false;
 private bool hasLoggedSessionMismatch = false;
+private bool loggedTrackerSession = false;
+private bool loggedConsoleSession = false;
+private bool loggedWindowsSession = false;
+private bool loggedProcessScan = false;
+private bool loggedBaseline = false;
 
 private int currentSessionId = -1;
 private string? currentUsername;
@@ -95,6 +100,15 @@ if (!sessionStateTracker.TryGetActiveSession(
 
 hasLoggedNoActiveSession = false;
 
+if (!loggedTrackerSession)
+{
+    agentLogWriter.LogMessageAsync(
+        $"DIAG_TRACKER_SESSION_OK_ID={sessionId}_Username={trackedUsername}"
+    ).GetAwaiter().GetResult();
+
+    loggedTrackerSession = true;
+}
+
 // Confirm that the tracked session is the active physical-console session.
 int? activeSessionId = sessionMonitor.GetActiveSessionId();
 
@@ -119,6 +133,15 @@ if (activeSessionId == null || activeSessionId.Value != sessionId)
 
 hasLoggedSessionMismatch = false;
 
+if (!loggedConsoleSession)
+{
+    agentLogWriter.LogMessageAsync(
+        $"DIAG_CONSOLE_SESSION_OK_ID={activeSessionId}"
+    ).GetAwaiter().GetResult();
+
+    loggedConsoleSession = true;
+}
+
 List<WindowsSessionInfo> sessions = sessionMonitor.GetSessions();
 
 WindowsSessionInfo? activeSession = sessions.FirstOrDefault(
@@ -126,6 +149,15 @@ WindowsSessionInfo? activeSession = sessions.FirstOrDefault(
         session.SessionId == sessionId &&
         session.State == "Active"
 );
+
+if (!loggedWindowsSession)
+{
+    agentLogWriter.LogMessageAsync(
+        $"DIAG_WINDOWS_SESSION_FOUND={activeSession != null}_Username={activeSession?.Username}_State={activeSession?.State}_ExpectedUsername={trackedUsername}"
+    ).GetAwaiter().GetResult();
+
+    loggedWindowsSession = true;
+}
 
 if (activeSession == null ||
     !string.Equals(
@@ -169,6 +201,44 @@ catch (Exception ex)
     logger.LogError(ex, "Unable to enumerate Windows processes.");
     return;
 }
+if (!loggedProcessScan)
+{
+    int matchingSessionCount = processes.Count(
+        p => p.SessionId == sessionId
+    );
+
+int totalProcessCount = processes.Count;
+
+string sessionCounts = string.Join(
+    ",",
+    processes
+        .GroupBy(p => p.SessionId)
+        .Select(g => $"Session{g.Key}={g.Count()}")
+);
+
+bool notepadAnywhere = processes.Any(p =>
+    string.Equals(
+        p.ProcessName,
+        "Notepad",
+        StringComparison.OrdinalIgnoreCase
+    )
+);
+
+    bool notepadFound = processes.Any(p =>
+        p.SessionId == sessionId &&
+        string.Equals(
+            p.ProcessName,
+            "Notepad",
+            StringComparison.OrdinalIgnoreCase
+        )
+    );
+
+    agentLogWriter.LogMessageAsync(
+        $"DIAG_PROCESS_SCAN_Total={totalProcessCount}_Sessions={sessionCounts}_Session={sessionId}_Count={matchingSessionCount}_NotepadFound={notepadFound}_NotepadAnywhere={notepadAnywhere}"
+    ).GetAwaiter().GetResult();
+
+    loggedProcessScan = true;
+}
 
 foreach (WindowsProcessInfo process in processes)
 {
@@ -197,6 +267,15 @@ if (!hasBaseline)
     }
 
     hasBaseline = true;
+    if (!loggedBaseline)
+{
+    agentLogWriter.LogMessageAsync(
+        $"DIAG_BASELINE_USER={username}_AppCount={currentApplications.Count}_NotepadPresent={currentApplications.ContainsKey("Notepad")}"
+    ).GetAwaiter().GetResult();
+
+    loggedBaseline = true;
+    loggedProcessScan = false;
+}
 
     logger.LogInformation(
         "Initial application baseline established for {username}.",

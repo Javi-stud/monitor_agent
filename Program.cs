@@ -26,14 +26,14 @@ builder.Services.AddWindowsService(options =>
     options.ServiceName = "CLUMS Lab Monitor Agent";
 });
 
-/*
+
 if (WindowsServiceHelpers.IsWindowsService())
 {
     builder.Services.Replace(
         ServiceDescriptor.Singleton<IHostLifetime, ClumsWindowsServiceLifetime>()
     );
 }
-*/
+
 var backendUrl = builder.Configuration["Backend:BaseUrl"];
 var agentApiKey = builder.Configuration["Backend:AgentApiKey"];
 
