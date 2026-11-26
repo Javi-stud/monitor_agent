@@ -332,7 +332,8 @@ if (!hasBaseline)
         }
     }
 
-    private static bool IsExcludedProcess(string processName)
+    
+private static bool IsExcludedProcess(string processName)
 {
     string[] excluded =
     [
@@ -360,14 +361,30 @@ if (!hasBaseline)
         "MicrosoftStartFeedProvider",
         "SecurityHealthSystray",
         "smartscreen",
-        "RtkAudUService64",
         "mobsync",
+        "DataExchangeHost",
+        "SoftLandingTask",
 
-        // Background helpers and synchronization
+        // Windows application helpers
+        "dllhost",
+        "ApplicationFrameHost",
+        "StoreDesktopExtension",
+
+        // Audio and hardware utilities
+        "RtkAudUService64",
+        "RtkUWP",
+
+        // OneDrive and synchronization helpers
         "OneDrive",
+        "OneDriveLauncher",
+        "OneDriveStandaloneUpdater",
         "FileCoAuth",
         "identity_helper",
+
+        // Browser background components
         "msedgewebview2",
+
+        // Automatic updaters
         "updater",
 
         // SolidWorks background components
@@ -380,4 +397,5 @@ if (!hasBaseline)
         StringComparer.OrdinalIgnoreCase
     );
 }
+
 }
