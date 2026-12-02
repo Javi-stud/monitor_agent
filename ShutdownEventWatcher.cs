@@ -7,6 +7,18 @@ namespace LabMonitorAgent;
 
 public sealed class ShutdownEventWatcher : BackgroundService
 {
+    private const int User32ShutdownEventId = 1074;
+    private const int KernelPowerEventId = 42;
+
+    // SYSTEM_POWER_STATE values:
+    // 5 = Hibernate
+    // 6 = Shutdown
+    private const int PowerSystemHibernate = 5;
+    private const int PowerSystemShutdown = 6;
+
+    private static readonly TimeSpan DuplicateSignalWindow =
+        TimeSpan.FromMinutes(2);
+
     private readonly AgentEventQueue eventQueue;
     private readonly AgentEventSender eventSender;
     private readonly ComputerIdentity computerIdentity;
@@ -22,12 +34,18 @@ public sealed class ShutdownEventWatcher : BackgroundService
             }
         );
 
+    private readonly object notificationLock = new();
+
+    private DateTime lastQueuedShutdownUtc = DateTime.MinValue;
+    private string? lastQueuedShutdownType;
+
     private sealed record ShutdownNotification(
         string EventType,
         DateTime OccurredAtUtc,
         long? RecordId,
         string? InitiatingProcess,
-        string? InitiatingUser
+        string? InitiatingUser,
+        Guid AgentEventId
     );
 
     public ShutdownEventWatcher(
@@ -49,35 +67,94 @@ public sealed class ShutdownEventWatcher : BackgroundService
         CancellationToken stoppingToken
     )
     {
-        EventLogWatcher? watcher = null;
+        List<EventLogWatcher> watchers = [];
 
         try
         {
-            EventLogQuery query = new(
-                "System",
-                PathType.LogName,
-                "*[System[Provider[@Name='User32'] and EventID=1074]]"
-            );
+            var sources = new[]
+            {
+                (
+                    Provider: "User32",
+                    EventId: User32ShutdownEventId,
+                    XPath: "*[System[Provider[@Name='User32'] and EventID=1074]]"
+                ),
+                (
+                    Provider: "Microsoft-Windows-Kernel-Power",
+                    EventId: KernelPowerEventId,
+                    XPath: "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=42]]"
+                )
+            };
 
-            // Listen only for new events.
-            // Do not process historical shutdown records.
-            watcher = new EventLogWatcher(
-                query,
-                null,
-                false
-            );
+            // Start both Windows event watchers.
+            foreach (var source in sources)
+            {
+                EventLogWatcher? watcher = null;
 
-            watcher.EventRecordWritten += OnEventRecordWritten;
-            watcher.Enabled = true;
+                try
+                {
+                    EventLogQuery query = new(
+                        "System",
+                        PathType.LogName,
+                        source.XPath
+                    );
+
+                    watcher = new EventLogWatcher(
+                        query,
+                        null,
+                        false
+                    );
+
+                    watcher.EventRecordWritten += OnEventRecordWritten;
+                    watcher.Enabled = true;
+
+                    watchers.Add(watcher);
+
+                    await agentLogWriter.LogMessageAsync(
+                        $"SHUTDOWN_EVENT_SOURCE_STARTED={source.Provider}_EventId={source.EventId}"
+                    );
+
+                    logger.LogInformation(
+                        "Started shutdown event watcher for {provider}, Event ID {eventId}.",
+                        source.Provider,
+                        source.EventId
+                    );
+                }
+                catch (Exception ex)
+                {
+                    if (watcher != null)
+                    {
+                        watcher.EventRecordWritten -= OnEventRecordWritten;
+                        watcher.Dispose();
+                    }
+
+                    logger.LogError(
+                        ex,
+                        "Could not start shutdown event watcher for {provider}.",
+                        source.Provider
+                    );
+
+                    await agentLogWriter.LogMessageAsync(
+                        $"SHUTDOWN_EVENT_SOURCE_FAILED={source.Provider}_EventId={source.EventId}_{ex.GetType().Name}"
+                    );
+                }
+            }
+
+            if (watchers.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    "No Windows shutdown event watchers could be started."
+                );
+            }
 
             await agentLogWriter.LogMessageAsync(
-                "SHUTDOWN_EVENT_WATCHER_STARTED"
+                $"SHUTDOWN_EVENT_WATCHER_STARTED_SourceCount={watchers.Count}"
             );
 
             logger.LogInformation(
-                "Windows shutdown event watcher started."
+                "Windows shutdown event watchers started."
             );
 
+            // Process queued notifications.
             await foreach (
                 ShutdownNotification notification in
                 notifications.Reader.ReadAllAsync(stoppingToken)
@@ -114,10 +191,19 @@ public sealed class ShutdownEventWatcher : BackgroundService
         }
         finally
         {
-            if (watcher != null)
+            foreach (EventLogWatcher watcher in watchers)
             {
-                watcher.Enabled = false;
                 watcher.EventRecordWritten -= OnEventRecordWritten;
+
+                try
+                {
+                    watcher.Enabled = false;
+                }
+                catch
+                {
+                    // Continue disposing the remaining watchers.
+                }
+
                 watcher.Dispose();
             }
 
@@ -151,37 +237,120 @@ public sealed class ShutdownEventWatcher : BackgroundService
         {
             XDocument document = XDocument.Parse(record.ToXml());
 
-            string? shutdownType = GetEventData(
-                document,
-                "param5"
-            );
+            string providerName = record.ProviderName ?? "";
 
-            string? initiatingProcess = GetEventData(
-                document,
-                "param1"
-            );
+            string? eventType = null;
+            string? initiatingProcess = null;
+            string? initiatingUser = null;
 
-            string? initiatingUser = GetEventData(
-                document,
-                "param7"
-            );
-
-            string? eventType = shutdownType?
-                .Trim()
-                .ToLowerInvariant() switch
+            // Source 1: Windows shutdown/restart request.
+            if (
+                record.Id == User32ShutdownEventId &&
+                string.Equals(
+                    providerName,
+                    "User32",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
             {
-                "power off" => "SYSTEM_SHUTDOWN",
-                "restart" => "SYSTEM_RESTART",
-                _ => null
-            };
-
-            if (eventType == null)
-            {
-                logger.LogInformation(
-                    "Ignoring unsupported shutdown type: {type}",
-                    shutdownType
+                string? shutdownType = GetEventData(
+                    document,
+                    "param5"
                 );
 
+                initiatingProcess = GetEventData(
+                    document,
+                    "param1"
+                );
+
+                initiatingUser = GetEventData(
+                    document,
+                    "param7"
+                );
+
+                eventType = shutdownType?
+                    .Trim()
+                    .ToLowerInvariant() switch
+                {
+                    "power off" => "SYSTEM_SHUTDOWN",
+                    "restart" => "SYSTEM_RESTART",
+                    _ => null
+                };
+
+                if (eventType == null)
+                {
+                    logger.LogInformation(
+                        "Ignoring unsupported User32 shutdown type: {type}",
+                        shutdownType
+                    );
+
+                    return;
+                }
+            }
+
+            // Source 2: Windows Fast Startup transition.
+            else if (
+                record.Id == KernelPowerEventId &&
+                string.Equals(
+                    providerName,
+                    "Microsoft-Windows-Kernel-Power",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+            {
+                string? targetText = GetEventData(
+                    document,
+                    "TargetState"
+                );
+
+                string? effectiveText = GetEventData(
+                    document,
+                    "EffectiveState"
+                );
+
+                if (
+                    !int.TryParse(targetText, out int targetState) ||
+                    !int.TryParse(effectiveText, out int effectiveState)
+                )
+                {
+                    logger.LogWarning(
+                        "Could not parse Kernel-Power 42 states. Target={target}, Effective={effective}",
+                        targetText,
+                        effectiveText
+                    );
+
+                    return;
+                }
+
+                // Only accept the exact Fast Startup combination:
+                // TargetState = Shutdown (6)
+                // EffectiveState = Hibernate (5)
+                //
+                // Ordinary sleep and hibernation events are ignored.
+
+                if (
+                    targetState != PowerSystemShutdown ||
+                    effectiveState != PowerSystemHibernate
+                )
+                {
+                    logger.LogInformation(
+                        "Ignoring Kernel-Power 42. Target={target}, Effective={effective}",
+                        targetState,
+                        effectiveState
+                    );
+
+                    return;
+                }
+
+                eventType = "SYSTEM_SHUTDOWN";
+
+                initiatingProcess =
+                    "Microsoft-Windows-Kernel-Power Event 42 (Fast Startup)";
+
+                initiatingUser = null;
+            }
+            else
+            {
                 return;
             }
 
@@ -189,31 +358,93 @@ public sealed class ShutdownEventWatcher : BackgroundService
                 record.TimeCreated?.ToUniversalTime()
                 ?? DateTime.UtcNow;
 
-            ShutdownNotification notification = new(
-                eventType,
-                occurredAt,
-                record.RecordId,
-                initiatingProcess,
-                initiatingUser
-            );
-
-            bool queued = notifications.Writer.TryWrite(
-                notification
-            );
-
-            if (!queued)
+            lock (notificationLock)
             {
-                logger.LogWarning(
-                    "Could not queue Windows shutdown notification."
+                // Prevent User32 1074 and Kernel-Power 42
+                // from recording the same shutdown twice.
+                if (
+                    lastQueuedShutdownType == eventType &&
+                    lastQueuedShutdownUtc != DateTime.MinValue &&
+                    Math.Abs(
+                        (occurredAt - lastQueuedShutdownUtc).TotalSeconds
+                    ) <= DuplicateSignalWindow.TotalSeconds
+                )
+                {
+                    logger.LogInformation(
+                        "Duplicate shutdown signal ignored: {eventType}",
+                        eventType
+                    );
+
+                    agentLogWriter.LogMessageAsync(
+                        $"SHUTDOWN_DUPLICATE_SIGNAL_IGNORED={eventType}_RecordId={record.RecordId}"
+                    ).GetAwaiter().GetResult();
+
+                    return;
+                }
+
+                // Create the permanent queued event immediately.
+                AgentEvent shutdownEvent = new()
+                {
+                    Type = eventType,
+                    OccurredAt = occurredAt
+                };
+
+                // Save before background delivery begins.
+                eventQueue.Enqueue(shutdownEvent);
+
+                lastQueuedShutdownType = eventType;
+                lastQueuedShutdownUtc = occurredAt;
+
+                agentLogWriter.LogMessageAsync(
+                    $"WINDOWS_SHUTDOWN_REQUEST_DETECTED_Type={eventType}_Provider={providerName}_RecordId={record.RecordId}_Process={initiatingProcess}_User={initiatingUser}"
+                ).GetAwaiter().GetResult();
+
+                agentLogWriter.LogMessageAsync(
+                    $"SHUTDOWN_EVENT_QUEUED={eventType}_EventId={shutdownEvent.EventId}"
+                ).GetAwaiter().GetResult();
+
+                ShutdownNotification notification = new(
+                    eventType,
+                    occurredAt,
+                    record.RecordId,
+                    initiatingProcess,
+                    initiatingUser,
+                    shutdownEvent.EventId
                 );
+
+                bool queued = notifications.Writer.TryWrite(
+                    notification
+                );
+
+                if (!queued)
+                {
+                    logger.LogWarning(
+                        "Shutdown notification could not be added to the delivery channel. The event remains saved locally."
+                    );
+
+                    agentLogWriter.LogMessageAsync(
+                        $"SHUTDOWN_NOTIFICATION_CHANNEL_FAILED_EventId={shutdownEvent.EventId}"
+                    ).GetAwaiter().GetResult();
+                }
             }
         }
         catch (Exception ex)
         {
             logger.LogError(
                 ex,
-                "Failed to parse Windows shutdown event."
+                "Failed to process Windows shutdown event."
             );
+
+            try
+            {
+                agentLogWriter.LogMessageAsync(
+                    $"SHUTDOWN_EVENT_CALLBACK_EXCEPTION={ex.GetType().Name}_{ex.Message}"
+                ).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                // Preserve the original exception.
+            }
         }
     }
 
@@ -239,19 +470,7 @@ public sealed class ShutdownEventWatcher : BackgroundService
         try
         {
             await agentLogWriter.LogMessageAsync(
-                $"WINDOWS_SHUTDOWN_REQUEST_DETECTED_Type={notification.EventType}_RecordId={notification.RecordId}_Process={notification.InitiatingProcess}_User={notification.InitiatingUser}"
-            );
-
-            AgentEvent shutdownEvent = new()
-            {
-                Type = notification.EventType,
-                OccurredAt = notification.OccurredAtUtc
-            };
-
-            eventQueue.Enqueue(shutdownEvent);
-
-            await agentLogWriter.LogMessageAsync(
-                $"SHUTDOWN_EVENT_QUEUED={notification.EventType}_EventId={shutdownEvent.EventId}"
+                $"SHUTDOWN_SEND_ATTEMPT_EventId={notification.AgentEventId}"
             );
 
             Guid computerUuid = Guid.Parse(
@@ -271,34 +490,45 @@ public sealed class ShutdownEventWatcher : BackgroundService
             );
 
             await agentLogWriter.LogMessageAsync(
-                $"SHUTDOWN_SEND_RESULT={sent}"
+                $"SHUTDOWN_SEND_RESULT={sent}_EventId={notification.AgentEventId}_Remaining={eventQueue.Count}"
             );
 
             if (sent)
             {
                 logger.LogInformation(
-                    "Shutdown event delivered: {eventType}",
+                    "Shutdown event delivery attempted: {eventType}",
                     notification.EventType
                 );
             }
             else
             {
                 logger.LogWarning(
-    "Shutdown event delivery failed for {EventType}. Events remain queued.",
-    notification.EventType
-);
+                    "Shutdown event remains queued: {eventType}",
+                    notification.EventType
+                );
             }
         }
         catch (OperationCanceledException)
-            when (stoppingToken.IsCancellationRequested)
         {
-            // Agent is stopping.
+            // The event was already saved locally.
+            // The agent can retry delivery on its next startup.
+
+            try
+            {
+                await agentLogWriter.LogMessageAsync(
+                    $"SHUTDOWN_SEND_DEFERRED=True_EventId={notification.AgentEventId}"
+                );
+            }
+            catch
+            {
+                // Preserve the original cancellation.
+            }
         }
         catch (Exception ex)
         {
             logger.LogError(
                 ex,
-                "Failed to process shutdown notification."
+                "Failed to send shutdown notification."
             );
 
             try
