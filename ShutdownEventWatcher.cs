@@ -40,13 +40,13 @@ public sealed class ShutdownEventWatcher : BackgroundService
     private string? lastQueuedShutdownType;
 
     private sealed record ShutdownNotification(
-        string EventType,
-        DateTime OccurredAtUtc,
-        long? RecordId,
-        string? InitiatingProcess,
-        string? InitiatingUser,
-        Guid AgentEventId
-    );
+    string EventType,
+    DateTime OccurredAtUtc,
+    long? RecordId,
+    string? InitiatingProcess,
+    string? InitiatingUser,
+    AgentEvent ShutdownEvent
+);
 
     public ShutdownEventWatcher(
         AgentEventQueue eventQueue,
@@ -404,13 +404,13 @@ public sealed class ShutdownEventWatcher : BackgroundService
                 ).GetAwaiter().GetResult();
 
                 ShutdownNotification notification = new(
-                    eventType,
-                    occurredAt,
-                    record.RecordId,
-                    initiatingProcess,
-                    initiatingUser,
-                    shutdownEvent.EventId
-                );
+    eventType,
+    occurredAt,
+    record.RecordId,
+    initiatingProcess,
+    initiatingUser,
+    shutdownEvent
+);
 
                 bool queued = notifications.Writer.TryWrite(
                     notification
@@ -463,84 +463,89 @@ public sealed class ShutdownEventWatcher : BackgroundService
     }
 
     private async Task ProcessNotificationAsync(
-        ShutdownNotification notification,
-        CancellationToken stoppingToken
-    )
+    ShutdownNotification notification,
+    CancellationToken stoppingToken
+)
+{
+    Guid eventId = notification.ShutdownEvent.EventId;
+
+    try
     {
+        await agentLogWriter.LogMessageAsync(
+            $"SHUTDOWN_SEND_ATTEMPT_EventId={eventId}"
+        );
+
+        Guid computerUuid = Guid.Parse(
+            computerIdentity.GetOrCreateUuid()
+        );
+
+        using CancellationTokenSource timeout =
+            CancellationTokenSource.CreateLinkedTokenSource(
+                stoppingToken
+            );
+
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+
+        // Send ONLY the shutdown event.
+        // Do not send older queued events first.
+        bool sent = await eventSender.SendShutdownEventAsync(
+            computerUuid,
+            notification.ShutdownEvent,
+            timeout.Token
+        );
+
+        await agentLogWriter.LogMessageAsync(
+            $"SHUTDOWN_SEND_RESULT={sent}_EventId={eventId}_Remaining={eventQueue.Count}"
+        );
+
+        if (sent)
+        {
+            logger.LogInformation(
+                "Shutdown event successfully delivered: {eventType}",
+                notification.EventType
+            );
+        }
+        else
+        {
+            logger.LogWarning(
+                "Shutdown event remains queued: {eventType}",
+                notification.EventType
+            );
+        }
+    }
+    catch (OperationCanceledException)
+    {
+        // The event was already saved locally.
+        // The agent can retry delivery on its next startup.
+
         try
         {
             await agentLogWriter.LogMessageAsync(
-                $"SHUTDOWN_SEND_ATTEMPT_EventId={notification.AgentEventId}"
+                $"SHUTDOWN_SEND_DEFERRED=True_EventId={eventId}"
             );
-
-            Guid computerUuid = Guid.Parse(
-                computerIdentity.GetOrCreateUuid()
-            );
-
-            using CancellationTokenSource timeout =
-                CancellationTokenSource.CreateLinkedTokenSource(
-                    stoppingToken
-                );
-
-            timeout.CancelAfter(TimeSpan.FromSeconds(5));
-
-            bool sent = await eventSender.SendPendingEventsAsync(
-                computerUuid,
-                timeout.Token
-            );
-
-            await agentLogWriter.LogMessageAsync(
-                $"SHUTDOWN_SEND_RESULT={sent}_EventId={notification.AgentEventId}_Remaining={eventQueue.Count}"
-            );
-
-            if (sent)
-            {
-                logger.LogInformation(
-                    "Shutdown event delivery attempted: {eventType}",
-                    notification.EventType
-                );
-            }
-            else
-            {
-                logger.LogWarning(
-                    "Shutdown event remains queued: {eventType}",
-                    notification.EventType
-                );
-            }
         }
-        catch (OperationCanceledException)
+        catch
         {
-            // The event was already saved locally.
-            // The agent can retry delivery on its next startup.
-
-            try
-            {
-                await agentLogWriter.LogMessageAsync(
-                    $"SHUTDOWN_SEND_DEFERRED=True_EventId={notification.AgentEventId}"
-                );
-            }
-            catch
-            {
-                // Preserve the original cancellation.
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(
-                ex,
-                "Failed to send shutdown notification."
-            );
-
-            try
-            {
-                await agentLogWriter.LogMessageAsync(
-                    $"SHUTDOWN_NOTIFICATION_EXCEPTION={ex.GetType().Name}_{ex.Message}"
-                );
-            }
-            catch
-            {
-                // Preserve the original exception.
-            }
+            // Preserve the original cancellation.
         }
     }
+    catch (Exception ex)
+    {
+        logger.LogError(
+            ex,
+            "Failed to send shutdown notification."
+        );
+
+        try
+        {
+            await agentLogWriter.LogMessageAsync(
+                $"SHUTDOWN_NOTIFICATION_EXCEPTION={ex.GetType().Name}_{ex.Message}"
+            );
+        }
+        catch
+        {
+            // Preserve the original exception.
+        }
+    }
+}
 }

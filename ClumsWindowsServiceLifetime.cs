@@ -92,7 +92,7 @@ public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
                 "Windows service shutdown callback received."
             );
 
-            // Prefer Event ID 1074 to distinguish shutdown from restart.
+            // Identify whether Windows requested shutdown or restart.
             string? detectedType =
                 shutdownEventDetector.DetectShutdownType(DateTime.Now);
 
@@ -108,8 +108,6 @@ public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
             }
             else
             {
-                // The operating system notified this service that
-                // Windows is shutting down, but Event ID 1074 was absent.
                 eventType = "SYSTEM_SHUTDOWN";
 
                 agentLogWriter.LogMessageAsync(
@@ -117,7 +115,7 @@ public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
                 ).GetAwaiter().GetResult();
             }
 
-            // Persist the shutdown event before application cancellation.
+            // Create and persist the shutdown event.
             AgentEvent shutdownEvent = new()
             {
                 Type = eventType,
@@ -134,33 +132,28 @@ public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
                 computerIdentity.GetOrCreateUuid()
             );
 
-            // Allow up to five seconds for final delivery.
+            // Allow five seconds for independent delivery.
             using CancellationTokenSource timeout =
                 new(TimeSpan.FromSeconds(5));
 
-            bool deliverySucceeded = true;
-            int batches = 0;
-
-            // Send pending batches, including the shutdown event.
-            while (eventQueue.Count > 0 && batches < 10)
-            {
-                deliverySucceeded = eventSender.SendPendingEventsAsync(
-                    computerUuid,
-                    timeout.Token
-                ).GetAwaiter().GetResult();
-
-                batches++;
-
-                if (!deliverySucceeded)
-                    break;
-            }
-
-            bool allSent =
-                deliverySucceeded && eventQueue.Count == 0;
+            // Send ONLY this shutdown event.
+            // Older queued events are not included.
+            bool sent = eventSender.SendShutdownEventAsync(
+                computerUuid,
+                shutdownEvent,
+                timeout.Token
+            ).GetAwaiter().GetResult();
 
             agentLogWriter.LogMessageAsync(
-                $"SHUTDOWN_SEND_RESULT={allSent}_Remaining={eventQueue.Count}_Batches={batches}"
+                $"SHUTDOWN_SEND_RESULT={sent}_EventId={shutdownEvent.EventId}_Remaining={eventQueue.Count}"
             ).GetAwaiter().GetResult();
+
+            if (!sent)
+            {
+                logger.LogWarning(
+                    "Shutdown event remains queued for retry."
+                );
+            }
         }
         catch (Exception ex)
         {
@@ -182,19 +175,18 @@ public class ClumsWindowsServiceLifetime : WindowsServiceLifetime
         }
         finally
         {
-            // Stop the application only after the final send attempt.
             base.OnShutdown();
         }
     }
 
     protected override bool OnPowerEvent(
-    PowerBroadcastStatus powerStatus
-)
-{
-    agentLogWriter.LogMessageAsync(
-        $"WINDOWS_POWER_EVENT_CALLBACK={powerStatus}"
-    ).GetAwaiter().GetResult();
+        PowerBroadcastStatus powerStatus
+    )
+    {
+        agentLogWriter.LogMessageAsync(
+            $"WINDOWS_POWER_EVENT_CALLBACK={powerStatus}"
+        ).GetAwaiter().GetResult();
 
-    return true;
-}
+        return true;
+    }
 }
