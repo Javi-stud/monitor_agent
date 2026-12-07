@@ -20,6 +20,14 @@ if (WindowsServiceHelpers.IsWindowsService())
         reloadOnChange: false
     );
 }
+else
+{
+    builder.Configuration.AddJsonFile(
+        "appsettings.Development.json",
+        optional: false,
+        reloadOnChange: true
+    );
+}
 
 builder.Services.AddWindowsService(options =>
 {
