@@ -3,18 +3,23 @@ namespace LabMonitorAgent;
 
 public class ComputerIdentity
 {
-    private readonly string identityDirectory;
     private readonly string identityFilePath;
 
-    public ComputerIdentity()
+    public ComputerIdentity() : this(filePathOverride: null)
     {
-        identityDirectory = AgentStorage.AgentDataDirectory;
-        identityFilePath = AgentStorage.ResolveDataFilePath("computer-id.txt");
+    }
+
+    internal ComputerIdentity(string? filePathOverride)
+    {
+        identityFilePath = AgentStorage.ResolveDataFilePath(
+            "computer-id.txt",
+            filePathOverride
+        );
     }
 
     public string GetOrCreateUuid()
     {
-        Directory.CreateDirectory(identityDirectory);
+        AgentStorage.EnsureParentDirectory(identityFilePath);
 
         if (File.Exists(identityFilePath))
         {

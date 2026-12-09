@@ -220,15 +220,20 @@ public class FileActivityMonitor : BackgroundService
                     break;
 
                 case FileNotificationKind.Renamed:
-                    lock (stateLock)
+                    if (!string.IsNullOrWhiteSpace(notification.OldFullPath))
                     {
-                        if (!string.IsNullOrWhiteSpace(notification.OldFullPath) &&
-                            watchedFolders.TryGetValue(
-                                notification.FolderPath,
-                                out WatchedFolderState? folderState
-                            ))
+                        string normalizedOldPath = NormalizePath(notification.OldFullPath);
+                        string? normalizedNewPath = string.IsNullOrWhiteSpace(notification.FullPath)
+                            ? null
+                            : NormalizePath(notification.FullPath);
+
+                        if (!string.Equals(
+                            normalizedOldPath,
+                            normalizedNewPath,
+                            StringComparison.OrdinalIgnoreCase
+                        ))
                         {
-                            folderState.KnownFiles.Remove(notification.OldFullPath);
+                            RemoveKnownFileIfMissing(notification.FolderPath, normalizedOldPath);
                         }
                     }
 
@@ -243,16 +248,13 @@ public class FileActivityMonitor : BackgroundService
                     break;
 
                 case FileNotificationKind.Deleted:
-                    lock (stateLock)
+                    if (!string.IsNullOrWhiteSpace(notification.FullPath))
                     {
-                        if (!string.IsNullOrWhiteSpace(notification.FullPath) &&
-                            watchedFolders.TryGetValue(
-                                notification.FolderPath,
-                                out WatchedFolderState? folderState
-                            ))
-                        {
-                            folderState.KnownFiles.Remove(notification.FullPath);
-                        }
+                        // Atomic overwrites/replaces emit Deleted before Renamed; keep KnownFiles intact if the file still exists.
+                        RemoveKnownFileIfMissing(
+                            notification.FolderPath,
+                            NormalizePath(notification.FullPath)
+                        );
                     }
                     break;
 
@@ -272,6 +274,20 @@ public class FileActivityMonitor : BackgroundService
                 ex,
                 "Failed to process file activity notification."
             );
+        }
+    }
+
+    private void RemoveKnownFileIfMissing(string folderPath, string normalizedFilePath)
+    {
+        if (File.Exists(normalizedFilePath))
+            return;
+
+        lock (stateLock)
+        {
+            if (watchedFolders.TryGetValue(folderPath, out WatchedFolderState? folderState))
+            {
+                folderState.KnownFiles.Remove(normalizedFilePath);
+            }
         }
     }
 
@@ -425,26 +441,32 @@ public class FileActivityMonitor : BackgroundService
         CancellationToken cancellationToken
     )
     {
-        if (!IsEligibleFilePath(fullPath))
+        if (string.IsNullOrWhiteSpace(fullPath))
             return;
 
-        WatchedFolder? ownerFolder = FindOwnerFolder(fullPath);
+        string normalizedPath = NormalizePath(fullPath);
+
+        if (!IsEligibleFilePath(normalizedPath))
+            return;
+
+        WatchedFolder? ownerFolder = FindOwnerFolder(normalizedPath);
+        if (ownerFolder == null)
+            return;
 
         lock (stateLock)
         {
-            if (ownerFolder != null &&
-                watchedFolders.TryGetValue(
-                    ownerFolder.FolderPath,
-                    out WatchedFolderState? existingState
-                ) &&
-                existingState.KnownFiles.Contains(fullPath))
+            if (watchedFolders.TryGetValue(
+                ownerFolder.FolderPath,
+                out WatchedFolderState? existingState
+            ) &&
+                existingState.KnownFiles.Contains(normalizedPath))
             {
                 return;
             }
         }
 
         FileInfo? fileInfo = await WaitForSettledFileInfoAsync(
-            fullPath,
+            normalizedPath,
             waitBeforeRead,
             cancellationToken
         );
@@ -454,14 +476,13 @@ public class FileActivityMonitor : BackgroundService
 
         lock (stateLock)
         {
-            if (ownerFolder != null &&
-                watchedFolders.TryGetValue(
+            if (!watchedFolders.TryGetValue(
                     ownerFolder.FolderPath,
                     out WatchedFolderState? folderState
-                ))
+                ) ||
+                !folderState.KnownFiles.Add(normalizedPath))
             {
-                if (!folderState.KnownFiles.Add(fullPath))
-                    return;
+                return;
             }
         }
 
@@ -559,10 +580,15 @@ public class FileActivityMonitor : BackgroundService
                 FileInfo info = new(fullPath);
                 long currentLength = info.Length;
 
-                if (fileSettleDelay <= TimeSpan.Zero ||
-                    (previousLength.HasValue && previousLength.Value == currentLength))
+                if (fileSettleDelay <= TimeSpan.Zero)
                 {
                     return info;
+                }
+
+                if (previousLength.HasValue && previousLength.Value == currentLength)
+                {
+                    // Leave 0-byte placeholders untracked so browsers pre-creating empty target files are reported only once populated.
+                    return currentLength > 0 ? info : null;
                 }
 
                 previousLength = currentLength;
@@ -612,7 +638,15 @@ public class FileActivityMonitor : BackgroundService
             return [];
         }
 
-        return files.Where(IsEligibleFilePath).ToList();
+        return files
+            .Where(IsEligibleFilePath)
+            .Select(NormalizePath)
+            .ToList();
+    }
+
+    private static string NormalizePath(string path)
+    {
+        return Path.GetFullPath(path);
     }
 
     internal static bool IsEligibleFilePath(string fullPath)
