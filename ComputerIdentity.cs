@@ -1,3 +1,4 @@
+
 namespace LabMonitorAgent;
 
 public class ComputerIdentity
@@ -11,8 +12,8 @@ public class ComputerIdentity
             Environment.GetFolderPath(
                 Environment.SpecialFolder.CommonApplicationData
             ),
-            "CLUMS",
-"Agent"
+            "MonitorWatch",
+            "Agent"
         );
 
         identityFilePath = Path.Combine(

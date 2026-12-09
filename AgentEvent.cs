@@ -1,3 +1,4 @@
+
 namespace LabMonitorAgent;
 
 public class AgentEvent
@@ -10,5 +11,17 @@ public class AgentEvent
 
     public string? ComputerUsername { get; set; }
 
-    public string? AppName { get; set; }
+    // Software information
+    public string? SoftwareName { get; set; }
+
+    public string? SoftwareVersion { get; set; }
+
+    // File information
+    public string? FileName { get; set; }
+
+    public string? FileExtension { get; set; }
+
+    public long? FileSize { get; set; }
+
+    public string? FilePath { get; set; }
 }

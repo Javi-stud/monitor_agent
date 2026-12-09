@@ -6,7 +6,6 @@ public class AgentLogWriter
     private readonly string logDirectory;
     private readonly string logFilePath;
 
-    // Allows only one write at a time.
     private readonly SemaphoreSlim writeLock = new(1, 1);
 
     public AgentLogWriter()
@@ -15,14 +14,14 @@ public class AgentLogWriter
             Environment.GetFolderPath(
                 Environment.SpecialFolder.CommonApplicationData
             ),
-            "CLUMS",
+            "MonitorWatch",
             "Agent",
             "Logs"
         );
 
         logFilePath = Path.Combine(
             logDirectory,
-            "agent-log.txt"
+            "monitorwatch-agent-log.txt"
         );
     }
 
