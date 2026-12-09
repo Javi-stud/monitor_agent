@@ -20,5 +20,8 @@
 
 <ItemGroup>
   <Compile Remove="CLUMS-AGENT-TEST/**/*.cs" />
+  <Compile Remove="ApplicationMonitor.cs" />
+  <Compile Remove="WindowsProcessEnumerator.cs" />
+  <Compile Remove="IWindowsProcessEnumerator.cs" />
 </ItemGroup>
 </Project>

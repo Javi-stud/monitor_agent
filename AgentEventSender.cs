@@ -15,7 +15,7 @@ public class AgentEventSender(
         CancellationToken cancellationToken
     )
     {
-        HttpClient client = httpClientFactory.CreateClient("CLUMS");
+        HttpClient client = httpClientFactory.CreateClient("MonitorWatch");
 
         List<AgentEvent> batch = eventQueue.GetPendingBatch(100);
 
@@ -46,7 +46,7 @@ public class AgentEventSender(
                 );
 
                 logger.LogError(
-                    "CLUMS server rejected event batch. Status={StatusCode}, Reason={Reason}, Response={Response}",
+                    "MonitorWatch server rejected event batch. Status={StatusCode}, Reason={Reason}, Response={Response}",
                     (int)response.StatusCode,
                     response.ReasonPhrase,
                     responseBody
@@ -89,7 +89,7 @@ public class AgentEventSender(
         CancellationToken cancellationToken
     )
     {
-        HttpClient client = httpClientFactory.CreateClient("CLUMS");
+        HttpClient client = httpClientFactory.CreateClient("MonitorWatch");
 
         var payload = new
         {

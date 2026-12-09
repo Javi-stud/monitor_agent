@@ -20,7 +20,7 @@ public class Worker(
         await logWriter.LogEventAsync("AGENT_STARTED");
         logger.LogInformation("Agent Started");
 
-        HttpClient client = httpClientFactory.CreateClient("CLUMS");
+        HttpClient client = httpClientFactory.CreateClient("MonitorWatch");
 
         ComputerDetails computer = new ComputerDetails
 {
@@ -168,8 +168,12 @@ for (int attempt = 1; attempt <= 10; attempt++)
 
                 while (!stoppingToken.IsCancellationRequested)
                 {
+                    int heartbeatSeconds = config.HeartbeatIntervalSeconds > 0
+                        ? config.HeartbeatIntervalSeconds
+                        : 30;
+
                     await Task.Delay(
-                        TimeSpan.FromSeconds(config.HeartbeatIntervalSeconds),
+                        TimeSpan.FromSeconds(heartbeatSeconds),
                         stoppingToken
                     );
 

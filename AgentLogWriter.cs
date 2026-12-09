@@ -8,21 +8,30 @@ public class AgentLogWriter
 
     private readonly SemaphoreSlim writeLock = new(1, 1);
 
-    public AgentLogWriter()
+    public AgentLogWriter(string? testLogFilePath = null)
     {
-        logDirectory = Path.Combine(
-            Environment.GetFolderPath(
-                Environment.SpecialFolder.CommonApplicationData
-            ),
-            "MonitorWatch",
-            "Agent",
-            "Logs"
-        );
+        if (!string.IsNullOrWhiteSpace(testLogFilePath))
+        {
+            logFilePath = testLogFilePath;
+            logDirectory = Path.GetDirectoryName(logFilePath)
+                ?? AppContext.BaseDirectory;
+        }
+        else
+        {
+            logDirectory = Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.CommonApplicationData
+                ),
+                "MonitorWatch",
+                "Agent",
+                "Logs"
+            );
 
-        logFilePath = Path.Combine(
-            logDirectory,
-            "monitorwatch-agent-log.txt"
-        );
+            logFilePath = Path.Combine(
+                logDirectory,
+                "monitorwatch-agent-log.txt"
+            );
+        }
     }
 
     public Task LogEventAsync(string eventName)

@@ -21,7 +21,7 @@ public class AgentEventQueue
             Environment.GetFolderPath(
                 Environment.SpecialFolder.CommonApplicationData
             ),
-            "CLUMS",
+            "MonitorWatch",
             "Agent"
         );
 

@@ -12,7 +12,7 @@ public class BackendMonitor(
         CancellationToken cancellationToken
     )
     {
-        HttpClient client = httpClientFactory.CreateClient("CLUMS");
+        HttpClient client = httpClientFactory.CreateClient("MonitorWatch");
 
         try
         {

@@ -15,7 +15,7 @@
     if (WindowsServiceHelpers.IsWindowsService())
     {
         builder.Configuration.AddJsonFile(
-            @"C:\ProgramData\CLUMS\Agent\appsettings.json",
+            @"C:\ProgramData\MonitorWatch\Agent\appsettings.json",
             optional: false,
             reloadOnChange: false
         );
@@ -31,7 +31,7 @@
 
     builder.Services.AddWindowsService(options =>
     {
-        options.ServiceName = "CLUMS Lab Monitor Agent";
+        options.ServiceName = "MonitorWatch Agent";
     });
 
 
@@ -51,7 +51,7 @@
     if (string.IsNullOrWhiteSpace(agentApiKey))
         throw new InvalidOperationException("Agent API key is missing.");
 
-    builder.Services.AddHttpClient("CLUMS", client =>
+    builder.Services.AddHttpClient("MonitorWatch", client =>
     {
         client.BaseAddress = new Uri(backendUrl);
         client.DefaultRequestHeaders.Add("X-Agent-Key", agentApiKey);
@@ -67,6 +67,8 @@
     builder.Services.AddSingleton<ComputerInfo>();
     builder.Services.AddSingleton<AgentLogWriter>();
     builder.Services.AddSingleton<BackendMonitor>();
+    builder.Services.AddSingleton<ISoftwareInventoryReader, WindowsRegistrySoftwareReader>();
+    builder.Services.AddSingleton<IWatchedFolderProvider, WindowsDownloadsFolderProvider>();
 
     // NEW: Register the session processor
     builder.Services.AddSingleton<SessionChangeProcessor>();
@@ -76,6 +78,8 @@
         provider => provider.GetRequiredService<SessionChangeProcessor>()
     );
 
+    builder.Services.AddHostedService<SoftwareMonitor>();
+    builder.Services.AddHostedService<FileActivityMonitor>();
     builder.Services.AddHostedService<Worker>();
 
 

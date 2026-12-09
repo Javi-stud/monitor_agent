@@ -16,6 +16,8 @@ public class AgentEvent
 
     public string? SoftwareVersion { get; set; }
 
+    public DateTime? SoftwareInstallDate { get; set; }
+
     // File information
     public string? FileName { get; set; }
 
