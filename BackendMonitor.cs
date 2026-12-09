@@ -12,7 +12,9 @@ public class BackendMonitor(
         CancellationToken cancellationToken
     )
     {
-        HttpClient client = httpClientFactory.CreateClient("MonitorWatch");
+        HttpClient client = httpClientFactory.CreateClient(
+            AgentStorage.HttpClientName
+        );
 
         try
         {

@@ -15,7 +15,7 @@
     if (WindowsServiceHelpers.IsWindowsService())
     {
         builder.Configuration.AddJsonFile(
-            @"C:\ProgramData\MonitorWatch\Agent\appsettings.json",
+            AgentStorage.ConfigFilePath,
             optional: false,
             reloadOnChange: false
         );
@@ -31,7 +31,7 @@
 
     builder.Services.AddWindowsService(options =>
     {
-        options.ServiceName = "MonitorWatch Agent";
+        options.ServiceName = AgentStorage.ServiceName;
     });
 
 
@@ -51,7 +51,7 @@
     if (string.IsNullOrWhiteSpace(agentApiKey))
         throw new InvalidOperationException("Agent API key is missing.");
 
-    builder.Services.AddHttpClient("MonitorWatch", client =>
+    builder.Services.AddHttpClient(AgentStorage.HttpClientName, client =>
     {
         client.BaseAddress = new Uri(backendUrl);
         client.DefaultRequestHeaders.Add("X-Agent-Key", agentApiKey);

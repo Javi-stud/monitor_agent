@@ -15,7 +15,9 @@ public class AgentEventSender(
         CancellationToken cancellationToken
     )
     {
-        HttpClient client = httpClientFactory.CreateClient("MonitorWatch");
+        HttpClient client = httpClientFactory.CreateClient(
+            AgentStorage.HttpClientName
+        );
 
         List<AgentEvent> batch = eventQueue.GetPendingBatch(100);
 
@@ -89,7 +91,9 @@ public class AgentEventSender(
         CancellationToken cancellationToken
     )
     {
-        HttpClient client = httpClientFactory.CreateClient("MonitorWatch");
+        HttpClient client = httpClientFactory.CreateClient(
+            AgentStorage.HttpClientName
+        );
 
         var payload = new
         {

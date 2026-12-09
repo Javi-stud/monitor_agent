@@ -8,18 +8,8 @@ public class ComputerIdentity
 
     public ComputerIdentity()
     {
-        identityDirectory = Path.Combine(
-            Environment.GetFolderPath(
-                Environment.SpecialFolder.CommonApplicationData
-            ),
-            "MonitorWatch",
-            "Agent"
-        );
-
-        identityFilePath = Path.Combine(
-            identityDirectory,
-            "computer-id.txt"
-        );
+        identityDirectory = AgentStorage.AgentDataDirectory;
+        identityFilePath = AgentStorage.ResolveDataFilePath("computer-id.txt");
     }
 
     public string GetOrCreateUuid()

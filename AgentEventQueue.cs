@@ -9,39 +9,15 @@ public class AgentEventQueue
 
     private readonly string filePath;
 
-    public AgentEventQueue(string? testFilePath = null)
-{
-    if (!string.IsNullOrWhiteSpace(testFilePath))
+    public AgentEventQueue(string? filePathOverride = null)
     {
-        filePath = testFilePath;
-    }
-    else
-    {
-        string directory = Path.Combine(
-            Environment.GetFolderPath(
-                Environment.SpecialFolder.CommonApplicationData
-            ),
-            "MonitorWatch",
-            "Agent"
+        filePath = AgentStorage.ResolveDataFilePath(
+            "pending-events.json",
+            filePathOverride
         );
 
-        Directory.CreateDirectory(directory);
-
-        filePath = Path.Combine(
-            directory,
-            "pending-events.json"
-        );
+        LoadEvents();
     }
-
-    string? parentDirectory = Path.GetDirectoryName(filePath);
-
-    if (!string.IsNullOrWhiteSpace(parentDirectory))
-    {
-        Directory.CreateDirectory(parentDirectory);
-    }
-
-    LoadEvents();
-}
 
     public void Enqueue(AgentEvent agentEvent)
     {
@@ -111,24 +87,6 @@ public class AgentEventQueue
             AgentJson.Options
         );
 
-        string temporaryFile = filePath + ".tmp";
-
-        try
-        {
-            File.WriteAllText(temporaryFile, json);
-
-            File.Move(
-                temporaryFile,
-                filePath,
-                overwrite: true
-            );
-        }
-        finally
-        {
-            if (File.Exists(temporaryFile))
-            {
-                File.Delete(temporaryFile);
-            }
-        }
+        AgentStorage.WriteTextAtomically(filePath, json);
     }
 }

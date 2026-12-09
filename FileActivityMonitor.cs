@@ -1,179 +1,6 @@
-using System.Security.Principal;
 using System.Threading.Channels;
-using Microsoft.Win32;
 
 namespace LabMonitorAgent;
-
-public sealed record WatchedFolder(
-    string FolderPath,
-    string? OwnerUsername
-);
-
-public interface IWatchedFolderProvider
-{
-    List<WatchedFolder> GetWatchedFolders();
-}
-
-public sealed class WindowsDownloadsFolderProvider : IWatchedFolderProvider
-{
-    private const string ProfileListKeyPath =
-        @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
-
-    private static readonly HashSet<string> SystemSids =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            "S-1-5-18",
-            "S-1-5-19",
-            "S-1-5-20"
-        };
-
-    private readonly IConfiguration configuration;
-
-    public WindowsDownloadsFolderProvider(IConfiguration configuration)
-    {
-        this.configuration = configuration;
-    }
-
-    public List<WatchedFolder> GetWatchedFolders()
-    {
-        List<WatchedFolder> folders = [];
-        HashSet<string> seenPaths = new(StringComparer.OrdinalIgnoreCase);
-
-        string[]? configuredFolders = configuration
-            .GetSection("Monitoring:WatchedFolders")
-            .Get<string[]>();
-
-        if (configuredFolders != null && configuredFolders.Length > 0)
-        {
-            foreach (string rawPath in configuredFolders)
-            {
-                if (string.IsNullOrWhiteSpace(rawPath))
-                    continue;
-
-                string expandedPath = Path.GetFullPath(
-                    Environment.ExpandEnvironmentVariables(rawPath.Trim())
-                );
-
-                if (Directory.Exists(expandedPath) && seenPaths.Add(expandedPath))
-                {
-                    folders.Add(new WatchedFolder(expandedPath, OwnerUsername: null));
-                }
-            }
-
-            return folders;
-        }
-
-        AddProfileDownloadsFolders(folders, seenPaths);
-        AddCurrentUserDownloadsFolder(folders, seenPaths);
-
-        return folders;
-    }
-
-    private static void AddProfileDownloadsFolders(
-        List<WatchedFolder> folders,
-        HashSet<string> seenPaths
-    )
-    {
-        try
-        {
-            using RegistryKey? profileListKey = Registry.LocalMachine.OpenSubKey(
-                ProfileListKeyPath
-            );
-
-            if (profileListKey == null)
-                return;
-
-            foreach (string sid in profileListKey.GetSubKeyNames())
-            {
-                if (SystemSids.Contains(sid))
-                    continue;
-
-                try
-                {
-                    using RegistryKey? profileKey = profileListKey.OpenSubKey(sid);
-                    string? profilePath = profileKey?.GetValue("ProfileImagePath") as string;
-
-                    if (string.IsNullOrWhiteSpace(profilePath))
-                        continue;
-
-                    string downloadsPath = Path.GetFullPath(
-                        Path.Combine(profilePath.Trim(), "Downloads")
-                    );
-
-                    if (Directory.Exists(downloadsPath) && seenPaths.Add(downloadsPath))
-                    {
-                        folders.Add(new WatchedFolder(
-                            downloadsPath,
-                            ResolveSidToUsername(sid)
-                        ));
-                    }
-                }
-                catch
-                {
-                    // Skip inaccessible profile entries.
-                }
-            }
-        }
-        catch
-        {
-            // Ignore if ProfileList cannot be read.
-        }
-    }
-
-    private static void AddCurrentUserDownloadsFolder(
-        List<WatchedFolder> folders,
-        HashSet<string> seenPaths
-    )
-    {
-        try
-        {
-            string userProfile = Environment.GetFolderPath(
-                Environment.SpecialFolder.UserProfile
-            );
-
-            if (string.IsNullOrWhiteSpace(userProfile))
-                return;
-
-            if (userProfile.Contains("systemprofile", StringComparison.OrdinalIgnoreCase) ||
-                userProfile.Contains("ServiceProfiles", StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
-            string downloadsPath = Path.GetFullPath(
-                Path.Combine(userProfile, "Downloads")
-            );
-
-            if (Directory.Exists(downloadsPath) && seenPaths.Add(downloadsPath))
-            {
-                string? currentUser = string.IsNullOrWhiteSpace(Environment.UserName)
-                    ? null
-                    : string.IsNullOrWhiteSpace(Environment.UserDomainName)
-                        ? Environment.UserName
-                        : $"{Environment.UserDomainName}\\{Environment.UserName}";
-
-                folders.Add(new WatchedFolder(downloadsPath, currentUser));
-            }
-        }
-        catch
-        {
-            // Ignore if current user profile cannot be resolved.
-        }
-    }
-
-    private static string? ResolveSidToUsername(string sid)
-    {
-        try
-        {
-            SecurityIdentifier securityIdentifier = new(sid);
-            return securityIdentifier.Translate(typeof(NTAccount)).Value;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-}
 
 public class FileActivityMonitor : BackgroundService
 {
@@ -265,7 +92,7 @@ public class FileActivityMonitor : BackgroundService
         AgentLogWriter agentLogWriter,
         IConfiguration configuration,
         ILogger<FileActivityMonitor> logger,
-        TimeSpan? testSettleDelay = null
+        TimeSpan? fileSettleDelayOverride = null
     )
     {
         this.folderProvider = folderProvider;
@@ -286,7 +113,7 @@ public class FileActivityMonitor : BackgroundService
             reconcileSeconds > 0 ? reconcileSeconds : 30
         );
 
-        fileSettleDelay = testSettleDelay ?? TimeSpan.FromMilliseconds(500);
+        fileSettleDelay = fileSettleDelayOverride ?? TimeSpan.FromMilliseconds(350);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -601,15 +428,29 @@ public class FileActivityMonitor : BackgroundService
         if (!IsEligibleFilePath(fullPath))
             return;
 
-        if (waitBeforeRead && fileSettleDelay > TimeSpan.Zero)
+        WatchedFolder? ownerFolder = FindOwnerFolder(fullPath);
+
+        lock (stateLock)
         {
-            await Task.Delay(fileSettleDelay, cancellationToken);
+            if (ownerFolder != null &&
+                watchedFolders.TryGetValue(
+                    ownerFolder.FolderPath,
+                    out WatchedFolderState? existingState
+                ) &&
+                existingState.KnownFiles.Contains(fullPath))
+            {
+                return;
+            }
         }
 
-        if (!File.Exists(fullPath))
-            return;
+        FileInfo? fileInfo = await WaitForSettledFileInfoAsync(
+            fullPath,
+            waitBeforeRead,
+            cancellationToken
+        );
 
-        WatchedFolder? ownerFolder = FindOwnerFolder(fullPath);
+        if (fileInfo == null)
+            return;
 
         lock (stateLock)
         {
@@ -624,15 +465,11 @@ public class FileActivityMonitor : BackgroundService
             }
         }
 
-        FileInfo? fileInfo = await TryGetFileInfoWithRetryAsync(
-            fullPath,
-            cancellationToken
-        );
+        string? username = WindowsAccountHelper.ResolveActiveUsername(
+            sessionStateTracker,
+            computerInfo
+        ) ?? ownerFolder?.OwnerUsername;
 
-        if (fileInfo == null)
-            return;
-
-        string? username = ownerFolder?.OwnerUsername ?? GetCurrentUsername();
         string? extension = string.IsNullOrEmpty(fileInfo.Extension)
             ? null
             : fileInfo.Extension.ToLowerInvariant();
@@ -688,42 +525,68 @@ public class FileActivityMonitor : BackgroundService
         return null;
     }
 
-    private async Task<FileInfo?> TryGetFileInfoWithRetryAsync(
+    private async Task<FileInfo?> WaitForSettledFileInfoAsync(
         string fullPath,
+        bool waitBeforeRead,
         CancellationToken cancellationToken
     )
     {
-        for (int attempt = 1; attempt <= 3; attempt++)
+        if (waitBeforeRead && fileSettleDelay > TimeSpan.Zero)
+        {
+            await Task.Delay(fileSettleDelay, cancellationToken);
+        }
+
+        const int maxAttempts = 10;
+        long? previousLength = null;
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             if (!File.Exists(fullPath))
                 return null;
 
             try
             {
+                // Verify no writer still holds an exclusive lock without reading any file contents.
+                using (new FileStream(
+                    fullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read
+                ))
+                {
+                }
+
                 FileInfo info = new(fullPath);
-                _ = info.Length;
-                return info;
-            }
-            catch (IOException) when (attempt < 3)
-            {
-                if (fileSettleDelay > TimeSpan.Zero)
+                long currentLength = info.Length;
+
+                if (fileSettleDelay <= TimeSpan.Zero ||
+                    (previousLength.HasValue && previousLength.Value == currentLength))
                 {
-                    await Task.Delay(fileSettleDelay, cancellationToken);
+                    return info;
                 }
+
+                previousLength = currentLength;
             }
-            catch (UnauthorizedAccessException) when (attempt < 3)
+            catch (IOException) when (attempt < maxAttempts)
             {
-                if (fileSettleDelay > TimeSpan.Zero)
-                {
-                    await Task.Delay(fileSettleDelay, cancellationToken);
-                }
+                // File is still being written/copied.
+            }
+            catch (UnauthorizedAccessException) when (attempt < maxAttempts)
+            {
+                // File access temporarily restricted during creation.
             }
             catch
             {
                 return null;
             }
+
+            if (fileSettleDelay > TimeSpan.Zero && attempt < maxAttempts)
+            {
+                await Task.Delay(fileSettleDelay, cancellationToken);
+            }
         }
 
+        // Leave out of KnownFiles so periodic reconciliation retries once the copy completes.
         return null;
     }
 
@@ -775,17 +638,6 @@ public class FileActivityMonitor : BackgroundService
         }
 
         return true;
-    }
-
-    private string? GetCurrentUsername()
-    {
-        if (sessionStateTracker.TryGetActiveSession(out _, out string? trackedUsername) &&
-            !string.IsNullOrWhiteSpace(trackedUsername))
-        {
-            return trackedUsername;
-        }
-
-        return computerInfo.GetActiveUsername();
     }
 
     private void DisposeAllWatchers()

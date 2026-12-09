@@ -20,7 +20,9 @@ public class Worker(
         await logWriter.LogEventAsync("AGENT_STARTED");
         logger.LogInformation("Agent Started");
 
-        HttpClient client = httpClientFactory.CreateClient("MonitorWatch");
+        HttpClient client = httpClientFactory.CreateClient(
+            AgentStorage.HttpClientName
+        );
 
         ComputerDetails computer = new ComputerDetails
 {
